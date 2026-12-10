@@ -19,6 +19,7 @@
 #include <linux/mm.h>
 #include <linux/mman.h>
 #include <linux/pagemap.h>
+#include <linux/personality.h>
 #include <linux/poll.h>
 #include <linux/scatterlist.h>
 #include <linux/seq_file.h>
@@ -919,6 +920,7 @@ struct wrap_ctx {
 	unsigned long use_count;
 	bool unusable;
 	struct list_head event_list;
+	bool make_inode;
 };
 
 /*
@@ -1211,15 +1213,19 @@ static inline int publish_wrap(struct wrap_ctx *ctx,
 	struct content_attribs attrs;
 	struct file *file;
 	int err;
-	int fd;
+	int fd, flags;
 
 	content->ops->get_content_attribs(content, &attrs);
 	fd = get_unused_fd_flags(0);
 	if (fd < 0)
 		return fd;
 
-	file = anon_inode_getfile_secure("[wrapfd]", &wrap_fops, ctx,
-					 attrs.writable ? O_RDWR : O_RDONLY, NULL);
+	flags = attrs.writable ? O_RDWR : O_RDONLY;
+
+	if (ctx->make_inode)
+		file = anon_inode_getfile_secure("[wrapfd]", &wrap_fops, ctx, flags, NULL);
+	else
+		file = anon_inode_getfile("[wrapfd]", &wrap_fops, ctx, flags);
 	if (IS_ERR(file)) {
 		err = PTR_ERR(file);
 		goto put_fd;
@@ -1238,9 +1244,11 @@ static inline int publish_wrap(struct wrap_ctx *ctx,
 	/*
 	 * Anonymous inodes are created with size == 0. To ensure that calls
 	 * like fstat() work as expected, copy the size from the buffer we are
-	 * wrapping.
+	 * wrapping. However, this can only be done safely on inodes that
+	 * are not the singleton anonymous inode.
 	 */
-	i_size_write(file_inode(file), attrs.size);
+	if (ctx->make_inode)
+		i_size_write(file_inode(file), attrs.size);
 	ctx->content = content;
 	fd_install(fd, file);
 	/* Set FD_CLOEXEC flag for wrapfd the same as its content */
@@ -1408,6 +1416,38 @@ static int wrap_mmap(struct file *file, struct vm_area_struct *vma)
 		make_rdonly = !!(vma->vm_flags & VM_MAYWRITE);
 	}
 
+	/*
+	 * wrapfds are not meant to be executable. PROT_EXEC can be set explicitly by the caller,
+	 * implicitly in do_mmap() if the process' personality contains the READ_IMPLIES_EXEC flag,
+	 * or both.
+	 *
+	 * On kernel versions 6.15+ SB_I_NOEXEC is set on the anonymous inode superblock via
+	 * commit 1ed95281c0c7 ("anon_inode: raise SB_I_NODEV and SB_I_NOEXEC"). So, the
+	 * READ_IMPLIES_EXEC flag does not set PROT_EXEC, and if the caller requests it, mmap()
+	 * fails with errno set to EPERM. This is only necessary for kernels that do not set
+	 * SB_I_NOEXEC on the anonymous inode superblock, so anything prior to 6.15.
+	 *
+	 * To emulate that as closely as possible, if the process' personality flags contains
+	 * READ_IMPLIES_EXEC, and prot contains PROT_READ, then assume it contains PROT_EXEC because
+	 * it was set implicitly--even if the caller set it themselves--and clear the corresponding
+	 * VM_EXEC flag, as well as VM_MAYEXEC to prevent upgrades via mprotect().
+	 *
+	 * Otherwise, the caller set PROT_EXEC explicitly, and that is rejected with errno set to
+	 * EPERM.
+	 *
+	 * The catch is that callers with the READ_IMPLIES_EXEC personality flag that explicitly
+	 * request PROT_EXEC will succeed, but their mappings will not be executable.
+	 */
+	if ((current->personality & READ_IMPLIES_EXEC) && (vma->vm_flags & VM_READ)) {
+		vm_flags_clear(vma, VM_EXEC);
+		vma_set_page_prot(vma);
+	}
+
+	if (vma->vm_flags & VM_EXEC) {
+		ret = -EPERM;
+		goto put_ctx;
+	}
+
 	if (content->ops->mmap_prepare) {
 		ret = content->ops->mmap_prepare(content, vma);
 		if (ret) {
@@ -1454,6 +1494,13 @@ unlock:
 		vm_flags_clear(vma, VM_MAYWRITE);
 	}
 	vm_flags_set(vma, VM_DONTCOPY);
+
+	if (vma->vm_flags & VM_EXEC) {
+		pr_warn("wrapfd content cannot be mapped as executable\n");
+		ret = -EPERM;
+		goto err_free_mapping;
+	}
+	vm_flags_clear(vma, VM_MAYEXEC);
 
 	spin_lock(&ctx->lock);
 	mapping->content_vm_ops = vma->vm_ops;
@@ -1727,6 +1774,7 @@ static int wrap_file_rewrap(struct wrap_ctx *ctx,
 	struct wrap_content *new_content;
 	struct wrap_content *content;
 	struct wrap_ctx *new_ctx;
+	bool make_inode;
 	int ret = 0;
 
 	if (copy_from_user(&wrapfd_rewrap, user_wrapfd_rewrap,
@@ -1745,6 +1793,7 @@ static int wrap_file_rewrap(struct wrap_ctx *ctx,
 		content = ctx->content;
 		ctx->content = NULL;
 	}
+	make_inode = ctx->make_inode;
 	spin_unlock(&ctx->lock);
 
 	if (ret)
@@ -1763,6 +1812,7 @@ static int wrap_file_rewrap(struct wrap_ctx *ctx,
 		ret = -ENOMEM;
 		goto free_new_content;
 	}
+	new_ctx->make_inode = make_inode;
 
 	ret = publish_wrap(new_ctx, content, new_content);
 	if (ret < 0)
@@ -1947,7 +1997,12 @@ unlock:
 unblock:
 	spin_lock(&ctx->lock);
 	if (!ret) {
-		i_size_write(file_inode(file), attrs.size);
+		/*
+		 * i_size_write() can only be invoked on inodes that are not the singleton anon
+		 * inode.
+		 */
+		if (ctx->make_inode)
+			i_size_write(file_inode(file), attrs.size);
 		ctx->content = content;
 	}
 	unblock_usage(ctx);
@@ -2273,7 +2328,7 @@ int wrapfd_add_listener(struct file *file, struct device *dev,
 	struct wrap_ctx *ctx;
 	int ret;
 
-	if (WARN_ON(!dev))
+	if (!dev)
 		return -ENODEV;
 
 	if (!is_wrapfd_file(file))
@@ -2443,7 +2498,7 @@ static int wrap_file(struct wrap_ctx *ctx, __u32 fd, __u32 prot)
 	return wrapfd;
 }
 
-static int __create_wrapfd(int fd, int prot)
+static int __create_wrapfd(int fd, int prot, bool make_inode)
 {
 	struct wrap_ctx *ctx;
 	int ret;
@@ -2452,6 +2507,7 @@ static int __create_wrapfd(int fd, int prot)
 	if (!ctx)
 		return -ENOMEM;
 
+	ctx->make_inode = make_inode;
 	ret = wrap_file(ctx, fd, prot);
 	if (ret < 0)
 		destroy_wrap_ctx(ctx);
@@ -2818,7 +2874,7 @@ static long wrapfd_dev_ioctl(struct file *file, unsigned int cmd,
 		if (wrapfd_wrap.reserved)
 			return -EINVAL;
 
-		ret = __create_wrapfd(wrapfd_wrap.fd, wrapfd_wrap.prot);
+		ret = __create_wrapfd(wrapfd_wrap.fd, wrapfd_wrap.prot, true);
 		break;
 	case WRAPFD_DEV_IOC_ADD_MONITOR:
 		ret = wrapfd_dev_add_monitor(file, arg);
@@ -2862,7 +2918,7 @@ static __poll_t wrapfd_dev_poll(struct file *file, struct poll_table_struct *wai
 #if IS_ENABLED(CONFIG_KUNIT)
 int create_wrapfd(int fd, int prot)
 {
-	return __create_wrapfd(fd, prot);
+	return __create_wrapfd(fd, prot, false);
 }
 EXPORT_SYMBOL_NS_GPL(create_wrapfd, EXPORTED_FOR_KUNIT_TESTING);
 
