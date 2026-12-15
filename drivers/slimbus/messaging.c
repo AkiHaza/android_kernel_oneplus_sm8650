@@ -137,7 +137,13 @@ int slim_do_transfer(struct slim_controller *ctrl, struct slim_msg_txn *txn)
 		if (ret) {
 			dev_err(ctrl->dev, "%s: slim_alloc_txn_tid ret %d\n",
 				__func__, ret);
-			return ret;
+			/*
+			 * Runtime PM has not been acquired yet in this
+			 * flow (pm_runtime_get_sync() is below), so
+			 * suppress the PM vote drop at slim_xfer_err:.
+			 */
+			clk_pause_msg = true;
+			goto slim_xfer_err;
 		}
 
 		if (!txn->msg->comp) {

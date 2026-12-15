@@ -372,6 +372,12 @@ vhost_vsock_alloc_pkt(struct vhost_virtqueue *vq,
 		return NULL;
 
 	len = iov_length(vq->iov, out);
+	/* The descriptor is too big */
+	if (len > VIRTIO_VSOCK_MAX_PKT_BUF_SIZE + sizeof(pkt->hdr)) {
+		kfree(pkt);
+		return NULL;
+	}
+
 	iov_iter_init(&iov_iter, ITER_SOURCE, vq->iov, out, len);
 
 	nbytes = copy_from_iter(&pkt->hdr, sizeof(pkt->hdr), &iov_iter);
@@ -383,6 +389,12 @@ vhost_vsock_alloc_pkt(struct vhost_virtqueue *vq,
 	}
 
 	pkt->len = le32_to_cpu(pkt->hdr.len);
+
+	/* The pkt is too big or the length in the header is invalid */
+	if (pkt->len > len - sizeof(pkt->hdr)) {
+		kfree(pkt);
+		return NULL;
+	}
 
 	/* No payload */
 	if (!pkt->len)

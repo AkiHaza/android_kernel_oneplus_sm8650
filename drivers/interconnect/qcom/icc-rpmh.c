@@ -527,8 +527,11 @@ int qcom_icc_rpmh_probe(struct platform_device *pdev)
 		node->data = qn;
 		icc_node_add(node, provider);
 
-		for (j = 0; j < qn->num_links; j++)
-			icc_link_create(node, qn->links[j]);
+		for (j = 0; j < qn->num_links; j++) {
+			ret = icc_link_create(node, qn->links[j]);
+			if (ret)
+				goto err_remove_nodes;
+		}
 
 		data->nodes[i] = node;
 	}

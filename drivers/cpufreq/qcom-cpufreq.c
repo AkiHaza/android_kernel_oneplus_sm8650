@@ -93,6 +93,7 @@ static int msm_cpufreq_target(struct cpufreq_policy *policy,
 		index = per_cpu(cached_resolve_idx, first_cpu);
 	else
 		index = cpufreq_frequency_table_target(policy, target_freq,
+						       policy->min, policy->max,
 						       relation);
 
 	pr_debug("CPU[%d] target %d relation %d (%d-%d) selected %d\n",
@@ -114,6 +115,7 @@ static unsigned int msm_cpufreq_resolve_freq(struct cpufreq_policy *policy,
 	unsigned int freq;
 
 	index = cpufreq_frequency_table_target(policy, target_freq,
+					       policy->min, policy->max,
 					       CPUFREQ_RELATION_L);
 	freq = policy->freq_table[index].frequency;
 
@@ -164,6 +166,7 @@ static int msm_cpufreq_init(struct cpufreq_policy *policy)
 	cur_freq = clk_get_rate(cpu_clk[policy->cpu])/1000;
 
 	index =  cpufreq_frequency_table_target(policy, cur_freq,
+						policy->min, policy->max,
 						CPUFREQ_RELATION_H);
 	/*
 	 * Call set_cpu_freq unconditionally so that when cpu is set to

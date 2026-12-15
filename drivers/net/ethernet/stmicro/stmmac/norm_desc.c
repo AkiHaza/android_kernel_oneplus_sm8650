@@ -70,19 +70,18 @@ static int ndesc_get_tx_len(struct dma_desc *p)
  * and, if required, updates the multicast statistics.
  * In case of success, it returns good_frame because the GMAC device
  * is supposed to be able to compute the csum in HW. */
-static int ndesc_get_rx_status(void *data, struct stmmac_extra_stats *x,
+static int ndesc_get_rx_status(struct stmmac_extra_stats *x,
 			       struct dma_desc *p)
 {
 	int ret = good_frame;
 	unsigned int rdes0 = le32_to_cpu(p->des0);
-	struct net_device_stats *stats = (struct net_device_stats *)data;
 
 	if (unlikely(rdes0 & RDES0_OWN))
 		return dma_own;
 
 	if (unlikely(!(rdes0 & RDES0_LAST_DESCRIPTOR))) {
-		stats->rx_length_errors++;
-		return discard_frame;
+		x->rx_length++;
+		return discard_frame | rx_not_ls;
 	}
 
 	if (unlikely(rdes0 & RDES0_ERROR_SUMMARY)) {
@@ -94,14 +93,10 @@ static int ndesc_get_rx_status(void *data, struct stmmac_extra_stats *x,
 			x->overflow_error++;
 		if (unlikely(rdes0 & RDES0_IPC_CSUM_ERROR))
 			x->ipc_csum_error++;
-		if (unlikely(rdes0 & RDES0_COLLISION)) {
+		if (unlikely(rdes0 & RDES0_COLLISION))
 			x->rx_collision++;
-			stats->collisions++;
-		}
-		if (unlikely(rdes0 & RDES0_CRC_ERROR)) {
+		if (unlikely(rdes0 & RDES0_CRC_ERROR))
 			x->rx_crc_errors++;
-			stats->rx_crc_errors++;
-		}
 		ret = discard_frame;
 	}
 	if (unlikely(rdes0 & RDES0_DRIBBLING))
