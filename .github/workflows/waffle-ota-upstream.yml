@@ -43,6 +43,8 @@ jobs:
     uses: ./.github/workflows/kernel-prebuilt.yml
     with:
       kernel_commit: ${{ needs.sync-seventeen.outputs.kernel_commit }}
+    secrets:
+      DOWNSTREAM_ACTIONS_TOKEN: ${{ secrets.DOWNSTREAM_ACTIONS_TOKEN }}
 
   tag-waffle-ota:
     name: Tag new waffle OTA metadata
