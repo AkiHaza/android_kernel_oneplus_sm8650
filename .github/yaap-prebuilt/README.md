@@ -6,20 +6,20 @@
 
 ## 发布后自动构建下游
 
-仅当 `AkiHaza/android_kernel_oneplus_sm8650` 的 `action` 分支**成功发布新预构建 Release** 时，才向两个下游的 `main` 分支各发送一次 `workflow_dispatch`。两边收到的 `prebuilt_tag` 都是本次发布的完整 tag，而不是 `latest`。命中已有 Release、仅新增 OTA 标签或预构建失败时都不会派发。
+只有 `AkiHaza/android_kernel_oneplus_sm8650` 的 `action` 分支成功发布新预构建 Release 时，才会分别启动两个下游 `main` 分支的工作流。已有完整 Release、仅新增 OTA 标签或预构建失败时，两个工作流都不会启动。
 
-| 仓库 / 工作流 | 自动运行参数与行为 |
+| 仓库与工作流 | 自动运行方式 |
 | --- | --- |
-| `AkiHaza/LKM4YAAP` · `build-lkm.yml` | `variant=all`，保留发布；从指定 Release 下载内核构建文件。 |
-| `AkiHaza/Floran-Kernel` · `matrixbuild.yml` | `droidspaces=none`、`docker=false`，保留完整矩阵和发布。只有 YAAP-17 使用本次 `manifest.json` 中的 kernel/modules SHA 重新编译内核；其他 ROM 使用各自原有的源码。 |
+| `AkiHaza/LKM4YAAP` · `build-lkm.yml` | 传入 `variant=all`、`publish_release=true` 和本次发布的 `prebuilt_tag`。四个变体共用对应 Release 的内核构建文件。 |
+| `AkiHaza/Floran-Kernel` · `matrixbuild.yml` | 上游仅启动一次 Matrix Build，传入原有必填参数 `droidspaces=none` 和 `docker=false`。各矩阵任务自行从对应分支拉取完整内核与 modules 源码并编译。Floran 不接收预构建标签，也不读取预构建清单或压缩包。 |
 
 ### 一次性配置
 
-1. 先将支持 `prebuilt_tag` 的两个下游工作流部署到各自的 `main` 分支，确保 Actions 已启用。
-2. 创建一个 fine-grained PAT，仅选中以上两个下游仓库，授予 **Actions: Read and write**。在**内核仓库**的 **Settings → Secrets and variables → Actions → New repository secret** 中保存为 `DOWNSTREAM_ACTIONS_TOKEN`。不要把令牌写进 YAML 或日志。内核仓库的默认 `GITHUB_TOKEN` 只用于本仓库操作，不能代替这个跨仓库授权。
-3. 下一次新预构建发布后，在上游运行摘要中查看派发结果；下游运行名称为 `YAAP prebuild <tag>`。派发成功只表示 GitHub 已接收请求，实际编译、发布和通知结果以下游运行为准。
+1. 在两个下游仓库的 `main` 分支启用对应工作流。LKM4YAAP 需要支持 `prebuilt_tag` 输入，Floran-Kernel 使用原有工作流。
+2. 创建一个 fine-grained PAT，仅选中这两个下游仓库，授予 **Actions 读写权限**。在**内核仓库**的 **Settings → Secrets and variables → Actions → New repository secret** 中保存为 `DOWNSTREAM_ACTIONS_TOKEN`。默认 `GITHUB_TOKEN` 的权限仅限当前仓库。
+3. 下一次发布后，在上游运行摘要中查看两个下游的运行链接。编译、发布和通知的结果以各自的运行记录为准。
 
-两边独立派发。若缺少密钥或某边请求失败，预构建 Release 不受影响；修复权限后在原运行里选择 **Re-run failed jobs**，不要重新执行整个同步流程。若下游已启动但构建失败，直接在对应的下游运行里重试。若要指定历史版本，仍可手动运行下游并填写 `prebuilt_tag`；留空则各自沿用原手动流程。
+两边独立启动。缺少密钥或请求失败时，已发布的预构建包仍可用。修复权限后，在原运行里选择 **Re-run failed jobs**。LKM 会按 `YAAP prebuild <tag>` 查重。如果 Floran 的请求结果不明，重试前先检查下游是否已启动，以免重复构建。下游已启动但编译失败时，直接重跑对应的下游任务。
 
 ## Release 契约
 

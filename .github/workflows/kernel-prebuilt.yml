@@ -187,6 +187,7 @@ jobs:
             inputs:
               variant: all
               publish_release: 'true'
+              prebuilt_tag: ${{ needs.resolve.outputs.tag }}
           - repo: AkiHaza/Floran-Kernel
             workflow: matrixbuild.yml
             inputs:
@@ -196,7 +197,7 @@ jobs:
       - name: Dispatch downstream build
         env:
           GH_TOKEN: ${{ secrets.DOWNSTREAM_ACTIONS_TOKEN }}
-          TAG: ${{ needs.resolve.outputs.tag }}
+          TAG: ${{ matrix.inputs.prebuilt_tag }}
           DISPATCH_SINCE: ${{ needs.publish.outputs.dispatch_since }}
           DOWNSTREAM_REPO: ${{ matrix.repo }}
           DOWNSTREAM_WORKFLOW: ${{ matrix.workflow }}
@@ -216,31 +217,37 @@ jobs:
           }
 
           [[ -n $GH_TOKEN ]] || fail 'Configure the DOWNSTREAM_ACTIONS_TOKEN Actions secret, then re-run only the failed notification jobs. The prebuild has already been published.'
-          [[ -n $TAG ]] || fail 'The published prebuild tag is missing.'
-          [[ -n $DISPATCH_SINCE ]] || fail 'The publish timestamp is missing. Cannot check for duplicates.'
           unset GH_DEBUG
           workflow="repos/$DOWNSTREAM_REPO/actions/workflows/$DOWNSTREAM_WORKFLOW"
-          if ! run_url=$(api --method GET "$workflow/runs" --paginate --slurp \
-              -f branch=main -f event=workflow_dispatch -f "created=>=$DISPATCH_SINCE" -F per_page=100 |
-              jq -er --arg title "YAAP prebuild $TAG" '
-                if length == 0 then error("Missing run list") else map(.workflow_runs[]) end
-                | (first(.[] | select(.display_title == $title)) // null) as $run
-                | if $run then $run.html_url | strings | select(length > 0)
-                  elif length >= 1000 then error("Workflow run search reached the API limit")
-                  else "" end
-              '); then
-            fail 'Could not check for an existing dispatch. Re-run only the failed notification jobs.'
+          run_url=''
+          if [[ $DOWNSTREAM_REPO == AkiHaza/LKM4YAAP ]]; then
+            [[ -n $TAG ]] || fail 'The published prebuild tag is missing.'
+            [[ -n $DISPATCH_SINCE ]] || fail 'The publish timestamp is missing. Cannot check for duplicates.'
+            if ! run_url=$(api --method GET "$workflow/runs" --paginate --slurp \
+                -f branch=main -f event=workflow_dispatch -f "created=>=$DISPATCH_SINCE" -F per_page=100 |
+                jq -er --arg title "YAAP prebuild $TAG" '
+                  if length == 0 then error("Missing run list") else map(.workflow_runs[]) end
+                  | (first(.[] | select(.display_title == $title)) // null) as $run
+                  | if $run then $run.html_url | strings | select(length > 0)
+                    elif length >= 1000 then error("Workflow run search reached the API limit")
+                    else "" end
+                '); then
+              fail 'Could not check for an existing dispatch. Re-run only the LKM notification job.'
+            fi
+            retry_hint='Re-run only the LKM notification job to check for an existing run.'
+          else
+            retry_hint='Check AkiHaza/Floran-Kernel Actions for a matrixbuild.yml run on main before deciding whether to re-run this job.'
           fi
 
           result="Already dispatched"
           if [[ -z $run_url ]]; then
-            payload=$(jq -c --arg tag "$TAG" '{ref: "main", inputs: (. + {prebuilt_tag: $tag})}' <<< "$DISPATCH_INPUTS")
+            payload=$(jq -c '{ref: "main", inputs: .}' <<< "$DISPATCH_INPUTS")
             # Send one POST. A failed response may still have created a run.
             if ! run_url=$(api --method POST "$workflow/dispatches" --input - <<< "$payload" |
                 jq -er '.html_url | strings | select(length > 0)'); then
-              fail 'Dispatch could not be confirmed. Re-run only the failed notification jobs to check for an existing run.'
+              fail "Dispatch could not be confirmed. $retry_hint"
             fi
             result="Dispatched"
           fi
-          printf '### %s\n\n- %s %s: [workflow run](%s)\n' \
-            "$DOWNSTREAM_REPO" "$result" "$TAG" "$run_url" >> "$GITHUB_STEP_SUMMARY"
+          printf '### %s\n\n- %s%s: [workflow run](%s)\n' \
+            "$DOWNSTREAM_REPO" "$result" "${TAG:+ $TAG}" "$run_url" >> "$GITHUB_STEP_SUMMARY"
