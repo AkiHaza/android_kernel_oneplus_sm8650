@@ -191,8 +191,9 @@ jobs:
           - repo: AkiHaza/Floran-Kernel
             workflow: matrixbuild.yml
             inputs:
-              droidspaces: none
+              droidspaces: extended
               docker: 'false'
+              nomount: 'true'
     steps:
       - name: Dispatch downstream build
         env:

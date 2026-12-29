@@ -11,7 +11,9 @@
 | 仓库与工作流 | 自动运行方式 |
 | --- | --- |
 | `AkiHaza/LKM4YAAP` · `build-lkm.yml` | 传入 `variant=all`、`publish_release=true` 和本次发布的 `prebuilt_tag`。四个变体共用对应 Release 的内核构建文件。 |
-| `AkiHaza/Floran-Kernel` · `matrixbuild.yml` | 上游仅启动一次 Matrix Build，传入原有必填参数 `droidspaces=none` 和 `docker=false`。各矩阵任务自行从对应分支拉取完整内核与 modules 源码并编译。Floran 不接收预构建标签，也不读取预构建清单或压缩包。 |
+| `AkiHaza/Floran-Kernel` · `matrixbuild.yml` | 上游仅启动一次 Matrix Build，传入 `droidspaces=extended`、`nomount=true`、`docker=false`。各矩阵任务自行拉取完整内核与 modules 源码并编译，不依赖预构建文件。 |
+
+Floran 的矩阵工作流会为全部组合写入 BBR、ECN、FQ、IPSet 和 IPv6 NAT 等网络配置。Droidspaces 扩展补丁适用于 Crdroid-17 和 LineageOS，YAAP-17 按原有规则跳过。`nomount=true` 会添加 `CONFIG_NOMOUNT=y`，实际生效需要对应内核源码已包含驱动。
 
 ### 一次性配置
 
